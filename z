@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <title>未来科技：AI手势引力场</title>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+    <style>
+        body { margin: 0; background: #000; overflow: hidden; color: #0ff; font-family: 'Orbitron', sans-serif; }
+        canvas { display: block; filter: blur(0.5px); }
+        
+        /* 科技感 UI */
+        #hud {
+            position: absolute; top: 20px; left: 20px;
+            padding: 20px; background: rgba(0, 40, 60, 0.6);
+            border: 1px solid #0ff; border-radius: 10px;
+            backdrop-filter: blur(10px); pointer-events: none;
+            box-shadow: 0 0 20px rgba(0, 255, 255, 0.2);
+        }
+        .data-row { margin: 5px 0; font-family: monospace; }
+        #gesture-label { font-size: 24px; font-weight: bold; text-shadow: 0 0 10px #0ff; }
+        
+        /* 加载动画 */
+        #loader {
+            position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+            background: #000; display: flex; flex-direction: column;
+            justify-content: center; align-items: center; z-index: 1000;
+        }
+        .spinner { width: 50px; height: 50px; border: 3px solid #0ff; border-top-color: transparent; border-radius: 50%; animation: spin 1s linear infinite; }
+        @keyframes spin { to { transform: rotate(360deg); } }
+    </style>
+</head>
+<body>
+
+<div id="loader">
+    <div class="spinner"></div>
+    <p>正在同步神经链接 (加载模型)...</p>
+</div>
+
+<div id="hud">
+    <div class="data-row">手势状态: <span id="gesture-label">识别中...</span></div>
+    <div class="data-row">粒子活跃度: <span id="p-count">500</span></div>
+    <div class="data-row">系统负载: <span id="fps">60</span> FPS</div>
+</div>
+
+<video id="v" style="display:none"></video>
+<canvas id="c"></canvas>
+
+<script>
+const v = document.getElementById('v');
+const c = document.getElementById('c');
+const ctx = c.getContext('2d');
+const gestureLabel = document.getElementById('gesture-label');
+const fpsLabel = document.getElementById('fps');
+
+let w, h;
+let particles = [];
+let handLandmarks = null;
+let mode = 'float'; // float, attract, repel
+
+// 粒子系统
+class Particle {
+    constructor() {
+        this.reset();
+    }
+    reset() {
+        this.x = Math.random() * w;
+        this.y = Math.random() * h;
+        this.vx = Math.random() * 2 - 1;
+        this.vy = Math.random() * 2 - 1;
+        this.accX = 0;
+        this.accY = 0;
+        this.color = `hsla(${Math.random() * 40 + 180}, 100%, 50%, ${Math.random()})`;
+    }
+    update(target) {
+        if (target) {
+            let dx = target.x - this.x;
+            let dy = target.y - this.y;
+            let dist = Math.sqrt(dx*dx + dy*dy) || 1;
+            
+            // 模式判定
+            let force = 0;
+            if (mode === 'attract') force = 1.2;  // 强引力
+            if (mode === 'repel') force = -0.8;   // 强斥力
+            if (mode === 'pinch') force = 0.5;    // 精准吸附
+
+            this.accX = (dx / dist) * force;
+            this.accY = (dy / dist) * force;
+        }
+
+        this.vx += this.accX;
+        this.vy += this.accY;
+        this.vx *= 0.95; // 阻尼
+        this.vy *= 0.95;
+        this.x += this.vx;
+        this.y += this.vy;
+
+        // 边界处理
+        if (this.x < 0 || this.x > w || this.y < 0 || this.y > h) this.reset();
+    }
+    draw() {
+        ctx.fillStyle = this.color;
+        ctx.fillRect(this.x, this.y, 2, 2);
+    }
+}
+
+function init() {
+    w = c.width = window.innerWidth;
+    h = c.height = window.innerHeight;
+    particles = Array.from({length: 600}, () => new Particle());
+}
+
+// 手势识别与骨骼绘制
+function onResults(res) {
+    document.getElementById('loader').style.display = 'none';
+    ctx.fillStyle = 'rgba(0, 8, 15, 0.2)'; // 拖尾效果
+    ctx.fillRect(0, 0, w, h);
+
+    let target = null;
+
+    if (res.multiHandLandmarks && res.multiHandLandmarks.length > 0) {
+        const marks = res.multiHandLandmarks[0];
+        
+        // 关键点：[0]手腕, [8]食指尖, [4]拇指尖
+        const wrist = marks[0];
+        const index = marks[8];
+        const thumb = marks[4];
+
+        // 距离计算
+        const d_index_wrist = Math.hypot(index.x - wrist.x, index.y - wrist.y);
+        const d_pinch = Math.hypot(index.x - thumb.x, index.y - thumb.y);
+
+        // 状态切换
+        if (d_index_wrist < 0.2) {
+            mode = 'attract';
+            gestureLabel.innerText = "✊ 粒子坍缩";
+        } else if (d_pinch < 0.05) {
+            mode = 'pinch';
+            gestureLabel.innerText = "👌 精准引导";
+        } else {
+            mode = 'repel';
+            gestureLabel.innerText = "🖐️ 空间排斥";
+        }
+
+        target = { x: (1 - index.x) * w, y: index.y * h };
+
+        // 绘制骨骼线
+        ctx.strokeStyle = 'rgba(0, 255, 255, 0.4)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        marks.forEach((p, i) => {
+            const px = (1 - p.x) * w;
+            const py = p.y * h;
+            if (i === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+        });
+        ctx.stroke();
+    } else {
+        mode = 'float';
+        gestureLabel.innerText = "无交互";
+    }
+
+    ctx.globalCompositeOperation = 'lighter';
+    particles.forEach(p => {
+        p.update(target);
+        p.draw();
+    });
+    ctx.globalCompositeOperation = 'source-over';
+}
+
+const hands = new Hands({ locateFile: (f) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}` });
+hands.setOptions({ maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.6 });
+hands.onResults(onResults);
+
+const camera = new Camera(v, {
+    onFrame: async () => { await hands.send({image: v}); },
+    width: 1280, height: 720
+});
+
+window.addEventListener('resize', init);
+init();
+camera.start();
+
+// FPS 监测
+let lastTime = Date.now();
+function countFPS() {
+    const now = Date.now();
+    fpsLabel.innerText = Math.round(1000 / (now - lastTime));
+    lastTime = now;
+    requestAnimationFrame(countFPS);
+}
+countFPS();
+</script>
+</body>
+</html>
